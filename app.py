@@ -1,0 +1,580 @@
+"""
+Streamlit Web UI for Profit-Aware Federated Customer Churn Prediction.
+Supports:
+  1. Single-customer prediction with e-Profits, KM TRR survival, StateCoreFed/AFP
+     client breakdown, retention priority, recommended action, and SHAP drivers.
+  2. Bulk CSV / Excel upload with batch scoring, priority segmentation, conditional
+     evaluation + fairness gaps (when Churn Value is present), and CSV/Excel export.
+  3. Research benchmark summary & live Kaplan-Meier survival curve.
+"""
+
+from __future__ import annotations
+
+import io
+import os
+from typing import Any, Dict, List
+
+import numpy as np
+import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
+import streamlit as st
+
+from inference import (
+    DEFAULT_BUSINESS_PARAMS,
+    FEATURE_OPTIONS,
+    OBJECTIVE_PRESETS,
+    RAW_FEATURE_COLS,
+    compute_batch_evaluation,
+    configure_tabpfn_token,
+    explain_single_customer_shap,
+    get_available_methods,
+    load_bundle,
+    score_customers,
+)
+
+BUNDLE_PATH = os.path.join("artifacts", "notebook_inference_bundle.joblib")
+
+st.set_page_config(
+    page_title="Profit-Aware Federated Churn Prediction",
+    page_icon="📊",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+
+@st.cache_resource(show_spinner="Loading federated models and Kaplan–Meier curve...")
+def get_bundle() -> Dict[str, Any]:
+    if not os.path.exists(BUNDLE_PATH):
+        raise FileNotFoundError(
+            f"Model bundle not found at '{BUNDLE_PATH}'. Run `python build_bundle.py` first."
+        )
+    return load_bundle(BUNDLE_PATH)
+
+
+def _read_tabpfn_secret() -> bool:
+    token = None
+    try:
+        if "TABPFN_TOKEN" in st.secrets:
+            token = st.secrets["TABPFN_TOKEN"]
+    except Exception:
+        token = None
+    return configure_tabpfn_token(token)
+
+
+def _build_sample_bulk_df(bundle: Dict[str, Any]) -> pd.DataFrame:
+    """Create a balanced sample template (or load 30 stratified rows from Excel if present)."""
+    if os.path.exists("Telco_customer_churn.xlsx"):
+        df = pd.read_excel("Telco_customer_churn.xlsx")
+        cols = [c for c in RAW_FEATURE_COLS + ["CLTV", "Churn Value", "Churn Reason"] if c in df.columns]
+        if "Churn Value" in df.columns:
+            return df[cols].groupby("Churn Value", group_keys=False).head(15).reset_index(drop=True)
+        return df[cols].head(30).copy()
+
+    rows = [
+        {
+            "City": "Los Angeles", "Gender": "Female", "Senior Citizen": "No",
+            "Partner": "No", "Dependents": "No", "Tenure Months": 4,
+            "Phone Service": "Yes", "Multiple Lines": "No",
+            "Internet Service": "Fiber optic", "Online Security": "No",
+            "Online Backup": "No", "Device Protection": "No", "Tech Support": "No",
+            "Streaming TV": "Yes", "Streaming Movies": "Yes",
+            "Contract": "Month-to-month", "Paperless Billing": "Yes",
+            "Payment Method": "Electronic check",
+            "Monthly Charges": 95.5, "Total Charges": 382.0, "CLTV": 5200.0,
+        },
+        {
+            "City": "San Diego", "Gender": "Male", "Senior Citizen": "No",
+            "Partner": "Yes", "Dependents": "Yes", "Tenure Months": 58,
+            "Phone Service": "Yes", "Multiple Lines": "Yes",
+            "Internet Service": "DSL", "Online Security": "Yes",
+            "Online Backup": "Yes", "Device Protection": "Yes", "Tech Support": "Yes",
+            "Streaming TV": "No", "Streaming Movies": "No",
+            "Contract": "Two year", "Paperless Billing": "No",
+            "Payment Method": "Bank transfer (automatic)",
+            "Monthly Charges": 64.0, "Total Charges": 3712.0, "CLTV": 5800.0,
+        },
+        {
+            "City": "San Francisco", "Gender": "Female", "Senior Citizen": "Yes",
+            "Partner": "No", "Dependents": "No", "Tenure Months": 11,
+            "Phone Service": "Yes", "Multiple Lines": "Yes",
+            "Internet Service": "Fiber optic", "Online Security": "No",
+            "Online Backup": "Yes", "Device Protection": "No", "Tech Support": "No",
+            "Streaming TV": "Yes", "Streaming Movies": "No",
+            "Contract": "Month-to-month", "Paperless Billing": "Yes",
+            "Payment Method": "Electronic check",
+            "Monthly Charges": 89.0, "Total Charges": 979.0, "CLTV": 4100.0,
+        },
+        {
+            "City": "Sacramento", "Gender": "Male", "Senior Citizen": "No",
+            "Partner": "Yes", "Dependents": "No", "Tenure Months": 26,
+            "Phone Service": "Yes", "Multiple Lines": "No",
+            "Internet Service": "DSL", "Online Security": "Yes",
+            "Online Backup": "No", "Device Protection": "Yes", "Tech Support": "No",
+            "Streaming TV": "No", "Streaming Movies": "No",
+            "Contract": "One year", "Paperless Billing": "No",
+            "Payment Method": "Credit card (automatic)",
+            "Monthly Charges": 55.2, "Total Charges": 1435.2, "CLTV": 4650.0,
+        },
+        {
+            "City": "Fresno", "Gender": "Female", "Senior Citizen": "No",
+            "Partner": "Yes", "Dependents": "Yes", "Tenure Months": 68,
+            "Phone Service": "Yes", "Multiple Lines": "No",
+            "Internet Service": "No", "Online Security": "No internet service",
+            "Online Backup": "No internet service", "Device Protection": "No internet service",
+            "Tech Support": "No internet service", "Streaming TV": "No internet service",
+            "Streaming Movies": "No internet service",
+            "Contract": "Two year", "Paperless Billing": "No",
+            "Payment Method": "Mailed check",
+            "Monthly Charges": 20.5, "Total Charges": 1394.0, "CLTV": 3900.0,
+        },
+    ]
+    return pd.DataFrame(rows)
+
+
+def _df_to_excel_bytes(df: pd.DataFrame) -> bytes:
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        df.to_excel(writer, index=False, sheet_name="Churn_Predictions")
+    return buf.getvalue()
+
+
+def main() -> None:
+    try:
+        bundle = get_bundle()
+    except FileNotFoundError as exc:
+        st.error(str(exc))
+        st.stop()
+
+    has_tabpfn_token = _read_tabpfn_secret()
+    has_tabpfn_models = bool(bundle["local_models"].get("TabPFN"))
+    include_tabpfn = has_tabpfn_models and has_tabpfn_token
+    available_methods = get_available_methods(bundle, include_tabpfn=include_tabpfn)
+
+    # ── Header ────────────────────────────────────────────────────────────────
+    st.title("📊 Profit-Aware Federated Customer Churn Prediction")
+    st.markdown(
+        "Interactive decision-support interface for **federated churn prediction**, "
+        "**StateCoreFed / AdaptiveFedProfit aggregation**, **Kaplan–Meier TRR e-Profits**, "
+        "**fairness evaluation**, and **SHAP explainability**."
+    )
+
+    # ── Sidebar Controls ──────────────────────────────────────────────────────
+    with st.sidebar:
+        st.header("⚙️ Decision Configuration")
+
+        preset_names = list(OBJECTIVE_PRESETS.keys()) + ["Custom Configuration"]
+        selected_preset = st.selectbox("Operating Objective (Table 5.2)", preset_names, index=0)
+
+        if selected_preset != "Custom Configuration":
+            preset = OBJECTIVE_PRESETS[selected_preset]
+            target_method = preset["method"]
+            if target_method not in available_methods:
+                target_method = preset.get("fallback_method", available_methods[0])
+                st.info(
+                    f"`{preset['method']}` requires TabPFN API models; "
+                    f"using local `{target_method}` instead."
+                )
+            method_name = target_method
+            threshold = float(preset["threshold"])
+            st.caption(preset["description"])
+            st.markdown(f"**Model:** `{method_name}`  \n**Threshold:** `{threshold:.2f}`")
+        else:
+            default_idx = available_methods.index("CatBoost_StateCoreFed") if "CatBoost_StateCoreFed" in available_methods else 0
+            method_name = st.selectbox("Federated Model & Strategy", available_methods, index=default_idx)
+            threshold = st.slider("Decision Threshold", min_value=0.25, max_value=0.91, value=0.31, step=0.01)
+
+        with st.expander("💰 Business & e-Profits Parameters", expanded=False):
+            retention_rate = st.slider("Assumed Retention Rate", 0.10, 0.90, float(DEFAULT_BUSINESS_PARAMS["retention_rate"]), 0.05)
+            campaign_cost = st.number_input("Campaign Contact Cost ($)", min_value=0.0, max_value=1000.0, value=float(DEFAULT_BUSINESS_PARAMS["campaign_cost"]), step=10.0)
+            eprofit_margin = st.slider("e-Profits Margin (M)", 0.05, 0.80, float(DEFAULT_BUSINESS_PARAMS["eprofit_margin"]), 0.05)
+            eprofit_cpo = st.slider("Offer Cost Ratio (CPO)", 0.01, 0.50, float(DEFAULT_BUSINESS_PARAMS["eprofit_cpo"]), 0.01)
+            ret_mode = st.radio("Retention Probability Mode", ["TRR", "ARR"], index=0, help="TRR = Kaplan–Meier tenure-conditioned retention rate; ARR = training average retention rate.")
+
+        params = dict(DEFAULT_BUSINESS_PARAMS)
+        params.update(
+            {
+                "retention_rate": retention_rate,
+                "campaign_cost": campaign_cost,
+                "eprofit_margin": eprofit_margin,
+                "eprofit_cpo": eprofit_cpo,
+                "eprofit_retention_mode": ret_mode,
+            }
+        )
+
+        st.divider()
+        st.caption(
+            "Loaded local client models: "
+            + ", ".join(m for m in ("CatBoost", "XGBoost", "LightGBM", "TabPFN") if bundle["local_models"].get(m) and (m != "TabPFN" or include_tabpfn))
+        )
+
+    tab_single, tab_bulk, tab_bench = st.tabs(
+        ["👤 Single Customer Prediction", "📂 Bulk CSV / Excel Upload", "📈 Research Benchmarks"]
+    )
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # TAB 1 — SINGLE CUSTOMER PREDICTION
+    # ══════════════════════════════════════════════════════════════════════════
+    with tab_single:
+        st.subheader("Enter Customer Profile")
+        cities: List[str] = bundle.get("city_options", ["Los Angeles"])
+        default_city_idx = cities.index("Los Angeles") if "Los Angeles" in cities else 0
+
+        with st.form("single_customer_form"):
+            c1, c2, c3 = st.columns(3)
+
+            with c1:
+                st.markdown("**Demographics & Location**")
+                city = st.selectbox("City", cities, index=default_city_idx)
+                gender = st.selectbox("Gender", FEATURE_OPTIONS["Gender"])
+                senior = st.selectbox("Senior Citizen", FEATURE_OPTIONS["Senior Citizen"])
+                partner = st.selectbox("Partner", FEATURE_OPTIONS["Partner"])
+                dependents = st.selectbox("Dependents", FEATURE_OPTIONS["Dependents"])
+                tenure = st.number_input("Tenure Months", min_value=0, max_value=72, value=8, step=1)
+                cltv = st.number_input(
+                    "CLTV ($)",
+                    min_value=0.0,
+                    max_value=20000.0,
+                    value=5200.0,
+                    step=50.0,
+                    help="Customer Lifetime Value used for profit weighting & evaluation (never leaked to models).",
+                )
+
+            with c2:
+                st.markdown("**Subscribed Services**")
+                phone = st.selectbox("Phone Service", FEATURE_OPTIONS["Phone Service"])
+                mult_lines = st.selectbox("Multiple Lines", FEATURE_OPTIONS["Multiple Lines"])
+                internet = st.selectbox("Internet Service", FEATURE_OPTIONS["Internet Service"])
+                online_sec = st.selectbox("Online Security", FEATURE_OPTIONS["Online Security"])
+                online_bak = st.selectbox("Online Backup", FEATURE_OPTIONS["Online Backup"])
+                dev_prot = st.selectbox("Device Protection", FEATURE_OPTIONS["Device Protection"])
+                tech_sup = st.selectbox("Tech Support", FEATURE_OPTIONS["Tech Support"])
+
+            with c3:
+                st.markdown("**Account, Billing & Streaming**")
+                stream_tv = st.selectbox("Streaming TV", FEATURE_OPTIONS["Streaming TV"])
+                stream_mov = st.selectbox("Streaming Movies", FEATURE_OPTIONS["Streaming Movies"])
+                contract = st.selectbox("Contract", FEATURE_OPTIONS["Contract"])
+                paperless = st.selectbox("Paperless Billing", FEATURE_OPTIONS["Paperless Billing"])
+                payment = st.selectbox("Payment Method", FEATURE_OPTIONS["Payment Method"])
+                monthly = st.number_input("Monthly Charges ($)", min_value=0.0, max_value=500.0, value=95.0, step=1.0)
+                total = st.number_input("Total Charges ($)", min_value=0.0, max_value=25000.0, value=760.0, step=10.0)
+
+            submitted = st.form_submit_button("🔮 Predict Churn & Profit Impact", type="primary", use_container_width=True)
+
+        if submitted:
+            customer_row = pd.DataFrame(
+                [
+                    {
+                        "City": city,
+                        "Gender": gender,
+                        "Senior Citizen": senior,
+                        "Partner": partner,
+                        "Dependents": dependents,
+                        "Tenure Months": tenure,
+                        "Phone Service": phone,
+                        "Multiple Lines": mult_lines,
+                        "Internet Service": internet,
+                        "Online Security": online_sec,
+                        "Online Backup": online_bak,
+                        "Device Protection": dev_prot,
+                        "Tech Support": tech_sup,
+                        "Streaming TV": stream_tv,
+                        "Streaming Movies": stream_mov,
+                        "Contract": contract,
+                        "Paperless Billing": paperless,
+                        "Payment Method": payment,
+                        "Monthly Charges": monthly,
+                        "Total Charges": total,
+                        "CLTV": cltv,
+                    }
+                ]
+            )
+
+            scored, breakdown, _ = score_customers(
+                customer_row, bundle, method_name, threshold, params=params, include_tabpfn=include_tabpfn
+            )
+            res = scored.iloc[0]
+
+            st.divider()
+            k1, k2, k3, k4 = st.columns(4)
+            k1.metric("Churn Probability", f"{res['Churn_Probability']*100:.2f}%", f"Threshold {threshold*100:.0f}%")
+            k2.metric("Decision", "⚠️ CHURN RISK" if res["Predicted_Churn"] == 1 else "✅ RETAIN", f"Priority: {res['Retention_Priority']}")
+            k3.metric("Standard Expected Profit", f"${res['Expected_Profit']:,.2f}")
+            k4.metric("Expected e-Profit (TRR)", f"${res['Expected_EProfit']:,.2f}")
+
+            st.info(f"**Recommended Action:** {res['Recommended_Action']}")
+
+            col_fin, col_fed = st.columns(2)
+            with col_fin:
+                st.markdown("#### 💵 e-Profits & Kaplan–Meier Survival Details")
+                fin_df = pd.DataFrame(
+                    [
+                        ("KM Survival Prob S(t)", f"{res['KM_Survival_Prob']:.4f}"),
+                        ("Retention Prob (TRR / ARR)", f"{res['TRR_Retention_Prob']:.4f}"),
+                        ("Estimated e-Profit CLV", f"${res['EProfit_CLV']:,.2f}"),
+                        ("Offer Cost (C_offer)", f"${res['EProfit_Offer_Cost']:,.2f}"),
+                        ("Contact Cost (c0 + c1·MR)", f"${res['EProfit_Contact_Cost']:,.2f}"),
+                        ("Total Intervention Cost", f"${res['Total_Intervention_Cost']:,.2f}"),
+                        ("Standard Expected Profit", f"${res['Expected_Profit']:,.2f}"),
+                        ("Net Expected e-Profit", f"${res['Expected_EProfit']:,.2f}"),
+                    ],
+                    columns=["Metric", "Value"],
+                )
+                st.dataframe(fin_df, hide_index=True, use_container_width=True)
+
+            with col_fed:
+                st.markdown("#### 🌐 Federated Client Breakdown")
+                bd_rows = [
+                    {
+                        "Base Model": b["Base_Model"],
+                        "Strategy": b["Strategy"],
+                        "Client": f"Client {b['Client_ID']}",
+                        "Aggregation Weight": round(float(b["Aggregation_Weight"]), 4),
+                        "Client Churn Prob": round(float(b["Probabilities"][0]), 4),
+                    }
+                    for b in breakdown
+                ]
+                bd_df = pd.DataFrame(bd_rows)
+                st.dataframe(bd_df, hide_index=True, use_container_width=True)
+
+            st.markdown("#### 🔍 Local Explainability (Federated SHAP Feature Drivers)")
+            shap_df = explain_single_customer_shap(customer_row, method_name, bundle, top_k=10)
+            if shap_df is not None and not shap_df.empty:
+                plot_df = shap_df.sort_values("SHAP_Contribution", ascending=True)
+                fig_shap = px.bar(
+                    plot_df,
+                    x="SHAP_Contribution",
+                    y="Feature",
+                    color="Direction",
+                    orientation="h",
+                    hover_data=["Customer_Value"],
+                    color_discrete_map={
+                        "Increases Churn Risk": "#d62728",
+                        "Reduces Churn Risk": "#1f77b4",
+                    },
+                    title="Top 10 Features Driving This Customer's Prediction",
+                )
+                fig_shap.update_layout(height=380, margin=dict(l=10, r=10, t=40, b=10))
+                st.plotly_chart(fig_shap, use_container_width=True)
+            else:
+                st.caption("SHAP explanation unavailable.")
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # TAB 2 — BULK CSV / EXCEL UPLOAD
+    # ══════════════════════════════════════════════════════════════════════════
+    with tab_bulk:
+        st.subheader("Bulk Customer Scoring (CSV / Excel)")
+        st.markdown(
+            "Upload a `.csv` or `.xlsx` file containing customer records. "
+            "If `Churn Value` is included, the app will also compute **accuracy, recall, F1, ROC-AUC, realized profits, and fairness gaps**."
+        )
+
+        sample_df = _build_sample_bulk_df(bundle)
+        dl_col, demo_col = st.columns([1, 1])
+        with dl_col:
+            st.download_button(
+                "⬇️ Download Sample CSV Template",
+                data=sample_df.to_csv(index=False).encode("utf-8"),
+                file_name="sample_telco_customers.csv",
+                mime="text/csv",
+                use_container_width=True,
+            )
+        with demo_col:
+            run_demo = st.button("⚡ Run Built-In Demo Batch", use_container_width=True)
+
+        uploaded = st.file_uploader("Upload Customer Data (.csv or .xlsx)", type=["csv", "xlsx"])
+
+        bulk_df = None
+        if uploaded is not None:
+            if uploaded.name.lower().endswith(".csv"):
+                bulk_df = pd.read_csv(uploaded)
+            else:
+                bulk_df = pd.read_excel(uploaded)
+        elif run_demo:
+            bulk_df = sample_df
+
+        if bulk_df is not None:
+            if len(bulk_df) == 0:
+                st.warning("Uploaded file has 0 rows.")
+            else:
+                with st.spinner(f"Scoring {len(bulk_df):,} customers with `{method_name}`..."):
+                    scored_df, _, warns = score_customers(
+                        bulk_df, bundle, method_name, threshold, params=params, include_tabpfn=include_tabpfn
+                    )
+
+                for w in warns:
+                    st.warning(w)
+
+                # KPI Summary
+                n_total = len(scored_df)
+                n_churn = int(scored_df["Predicted_Churn"].sum())
+                n_high = int((scored_df["Retention_Priority"] == "High").sum())
+                n_med = int((scored_df["Retention_Priority"] == "Medium").sum())
+                n_low = int((scored_df["Retention_Priority"] == "Low").sum())
+
+                b1, b2, b3, b4, b5 = st.columns(5)
+                b1.metric("Customers Scored", f"{n_total:,}")
+                b2.metric("Predicted Churners", f"{n_churn:,}", f"{(n_churn / n_total)*100:.1f}%")
+                b3.metric("High / Med / Low", f"{n_high} / {n_med} / {n_low}")
+                b4.metric("Total Expected Profit", f"${scored_df['Expected_Profit'].sum():,.0f}")
+                b5.metric("Total Expected e-Profit", f"${scored_df['Expected_EProfit'].sum():,.0f}")
+
+                # Visuals
+                ch1, ch2 = st.columns(2)
+                with ch1:
+                    prio_summary = (
+                        scored_df.groupby("Retention_Priority", as_index=False)
+                        .agg(
+                            Customers=("Churn_Probability", "count"),
+                            Mean_Churn_Prob=("Churn_Probability", "mean"),
+                            Total_Expected_EProfit=("Expected_EProfit", "sum"),
+                        )
+                    )
+                    fig_prio = px.bar(
+                        prio_summary,
+                        x="Retention_Priority",
+                        y="Customers",
+                        color="Retention_Priority",
+                        text="Customers",
+                        color_discrete_map={"High": "#d62728", "Medium": "#ff7f0e", "Low": "#2ca02c"},
+                        title="Customer Retention Priority Segmentation",
+                    )
+                    fig_prio.update_layout(height=340, showlegend=False)
+                    st.plotly_chart(fig_prio, use_container_width=True)
+
+                with ch2:
+                    fig_hist = px.histogram(
+                        scored_df,
+                        x="Churn_Probability",
+                        nbins=25,
+                        color="Prediction_Label",
+                        color_discrete_map={"Churn": "#d62728", "Retain": "#1f77b4"},
+                        title="Churn Probability Distribution",
+                    )
+                    fig_hist.add_vline(x=threshold, line_dash="dash", line_color="black", annotation_text=f"thr={threshold:.2f}")
+                    fig_hist.update_layout(height=340)
+                    st.plotly_chart(fig_hist, use_container_width=True)
+
+                # Conditional Evaluation & Fairness (when Churn Value is present)
+                eval_res = compute_batch_evaluation(scored_df, params)
+                if eval_res is not None:
+                    with st.expander("📏 Ground-Truth Evaluation & Fairness Analysis (from uploaded `Churn Value`)", expanded=True):
+                        e1, e2, e3, e4, e5, e6 = st.columns(6)
+                        e1.metric("Accuracy", f"{eval_res['Accuracy']*100:.2f}%")
+                        e2.metric("Recall", f"{eval_res['Recall']*100:.2f}%")
+                        e3.metric("F1 Score", f"{eval_res['F1']:.4f}")
+                        e4.metric("ROC-AUC", f"{eval_res['ROC_AUC']:.4f}" if eval_res["ROC_AUC"] is not None else "N/A")
+                        e5.metric("Realized Profit", f"${eval_res['Realized_Total_Profit']:,.0f}")
+                        e6.metric("Realized e-Profits", f"${eval_res['Realized_EProfit_Total']:,.0f}")
+
+                        f1_col, f2_col = st.columns(2)
+                        with f1_col:
+                            fair_df = pd.DataFrame(
+                                [
+                                    {"Attribute": "Gender", **eval_res["Gender_Fairness"]},
+                                    {"Attribute": "Senior Citizen", **eval_res["Senior_Fairness"]},
+                                ]
+                            )
+                            st.markdown(f"**Fairness Gaps (Average Fairness Gap: `{eval_res['Avg_Fairness_Gap']:.4f}`)**")
+                            st.dataframe(fair_df, hide_index=True, use_container_width=True)
+                        with f2_col:
+                            cm = eval_res["Confusion_Matrix"]
+                            cm_df = pd.DataFrame(
+                                cm,
+                                index=["Actual Retain (0)", "Actual Churn (1)"],
+                                columns=["Pred Retain (0)", "Pred Churn (1)"],
+                            )
+                            st.markdown("**Confusion Matrix**")
+                            st.dataframe(cm_df, use_container_width=True)
+
+                # Priority table & Downloads
+                st.markdown("#### 📋 Retention Priority List")
+                prio_filter = st.multiselect(
+                    "Filter by Retention Priority",
+                    ["High", "Medium", "Low"],
+                    default=["High", "Medium", "Low"],
+                )
+                view_df = (
+                    scored_df[scored_df["Retention_Priority"].isin(prio_filter)]
+                    .sort_values(["Expected_EProfit", "Churn_Probability"], ascending=[False, False])
+                )
+                st.dataframe(view_df, use_container_width=True, height=360)
+
+                ex1, ex2 = st.columns(2)
+                with ex1:
+                    st.download_button(
+                        "⬇️ Download Full Results (CSV)",
+                        data=scored_df.to_csv(index=False).encode("utf-8"),
+                        file_name="federated_churn_predictions.csv",
+                        mime="text/csv",
+                        use_container_width=True,
+                    )
+                with ex2:
+                    st.download_button(
+                        "⬇️ Download Full Results (Excel .xlsx)",
+                        data=_df_to_excel_bytes(scored_df),
+                        file_name="federated_churn_predictions.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        use_container_width=True,
+                    )
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # TAB 3 — RESEARCH BENCHMARKS
+    # ══════════════════════════════════════════════════════════════════════════
+    with tab_bench:
+        st.subheader("Research Summary & Benchmarks (IBM Telco Dataset)")
+        st.markdown(
+            "Key results from the thesis **Profit-Aware Churn Prediction with Federated Learning** "
+            "(7,043 raw customers, 27 zero-leakage features, SMOTENC balanced splits, 2 virtual federated clients)."
+        )
+
+        r1, r2 = st.columns(2)
+        with r1:
+            st.markdown("#### Table 5.2 — Thesis Objective-Based Best Configurations")
+            t52 = pd.DataFrame(
+                [
+                    ["Profit-optimized", "CatBoost + StateCoreFed", 0.31, 0.847, 0.929, 0.858, "$1,174,998", "$588,218"],
+                    ["e-Profits-optimized", "CatBoost + StateCoreFed", 0.31, 0.847, 0.929, 0.858, "$1,174,998", "$588,218"],
+                    ["Accuracy-optimized", "SoftVoting + FedPerformanceWeighted", 0.57, 0.874, 0.840, 0.869, "$1,058,451", "$531,188"],
+                    ["Fairness-constrained", "TabPFN + StateCoreFed", 0.32, 0.859, 0.903, 0.865, "$1,140,613", "$575,965"],
+                    ["Dynamic-Balanced", "CatBoost + AdaptiveFedProfit", 0.30, 0.846, 0.938, 0.859, "$1,186,005", "$595,774"],
+                ],
+                columns=["Objective", "Method", "Threshold", "Accuracy", "Recall", "F1", "Total Profit", "e-Profits"],
+            )
+            st.dataframe(t52, hide_index=True, use_container_width=True)
+
+            st.markdown("#### Active Bundle Client Validation Metrics")
+            st.dataframe(
+                bundle["client_model_metrics_df"][
+                    ["Model", "Client_ID", "Accuracy", "Recall", "F1", "ROC_AUC", "Avg_Fairness_Gap"]
+                ].round(4),
+                hide_index=True,
+                use_container_width=True,
+            )
+
+        with r2:
+            st.markdown("#### Kaplan–Meier Survival Curve (Used for TRR e-Profits)")
+            km_df = bundle["km_survival_table"]
+            fig_km = go.Figure()
+            fig_km.add_trace(
+                go.Scatter(
+                    x=km_df["Tenure_Month"],
+                    y=km_df["Survival_Prob"],
+                    mode="lines",
+                    line=dict(color="#1f77b4", width=3),
+                    name="S(t) Survival Probability",
+                )
+            )
+            fig_km.update_layout(
+                xaxis_title="Tenure (Months)",
+                yaxis_title="Estimated Survival Probability S(t)",
+                yaxis=dict(range=[0, 1.05]),
+                height=380,
+                margin=dict(l=10, r=10, t=20, b=10),
+            )
+            st.plotly_chart(fig_km, use_container_width=True)
+
+
+if __name__ == "__main__":
+    main()

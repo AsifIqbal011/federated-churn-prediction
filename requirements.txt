@@ -1,0 +1,20 @@
+# Core Data & App UI
+streamlit>=1.38.0
+numpy>=2.0.0,<3.0
+pandas==2.3.3
+openpyxl>=3.1.0
+plotly>=5.20.0
+joblib>=1.4.0
+scikit-learn==1.9.0
+imbalanced-learn>=0.12.0
+
+# Gradient Boosting & Foundation Models
+xgboost>=3.0.0
+lightgbm>=4.6.0
+catboost==1.2.10
+tabpfn-client>=0.7.0
+
+# Survival Analysis & Explanations
+lifelines>=0.29.0
+shap>=0.46.0
+matplotlib>=3.8.0

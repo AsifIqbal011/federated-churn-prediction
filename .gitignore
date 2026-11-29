@@ -1,0 +1,20 @@
+# Virtual environments & caches
+venv/
+__pycache__/
+*.py[cod]
+*.pyo
+.ipynb_checkpoints/
+catboost_info/
+
+# Secrets & local credentials (NEVER push to GitHub)
+tabpfn_API.txt
+.streamlit/secrets.toml
+.env
+
+# Large reports, extracted texts, old pipeline checkpoints & zip archives
+*.pdf
+extracted_*.txt
+checkpoints/
+telco_churn_federated_results/
+telco_churn_federated_results.zip
+*.log
