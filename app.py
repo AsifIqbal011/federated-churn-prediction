@@ -36,7 +36,7 @@ from inference import (
 BUNDLE_PATH = os.path.join("artifacts", "notebook_inference_bundle.joblib")
 
 st.set_page_config(
-    page_title="Profit-Aware Federated Churn Prediction",
+    page_title="FedRetain: Profit-Aware Federated Churn Framework",
     page_icon="📊",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -152,11 +152,11 @@ def main() -> None:
     available_methods = get_available_methods(bundle, include_tabpfn=include_tabpfn)
 
     # ── Header ────────────────────────────────────────────────────────────────
-    st.title("📊 Profit-Aware Federated Customer Churn Prediction")
+    st.title("📊 FedRetain: A Profit-Aware Federated Decision Framework Balancing Fairness, and Explainability in Customer Retention")
     st.markdown(
-        "Interactive decision-support interface for **federated churn prediction**, "
-        "**StateCoreFed / AdaptiveFedProfit aggregation**, **Kaplan–Meier TRR e-Profits**, "
-        "**fairness evaluation**, and **SHAP explainability**."
+        "Cross-silo federated decision-support system trained across **3 non-IID California geographic regional silos** "
+        "(`Central_Region`, `NorCal_BayArea`, `SoCal_Metro`) with **StateCoreFed** & **AdaptiveFedProfit** aggregation, "
+        "**Kaplan–Meier TRR e-Profits**, **fairness evaluation**, and **SHAP explainability**."
     )
 
     # ── Sidebar Controls ──────────────────────────────────────────────────────
@@ -180,9 +180,9 @@ def main() -> None:
             st.caption(preset["description"])
             st.markdown(f"**Model:** `{method_name}`  \n**Threshold:** `{threshold:.2f}`")
         else:
-            default_idx = available_methods.index("CatBoost_StateCoreFed") if "CatBoost_StateCoreFed" in available_methods else 0
+            default_idx = available_methods.index("XGBoost_StateCoreFed") if "XGBoost_StateCoreFed" in available_methods else 0
             method_name = st.selectbox("Federated Model & Strategy", available_methods, index=default_idx)
-            threshold = st.slider("Decision Threshold", min_value=0.25, max_value=0.91, value=0.31, step=0.01)
+            threshold = st.slider("Decision Threshold", min_value=0.25, max_value=0.91, value=0.30, step=0.01)
 
         with st.expander("💰 Business & e-Profits Parameters", expanded=False):
             retention_rate = st.slider("Assumed Retention Rate", 0.10, 0.90, float(DEFAULT_BUSINESS_PARAMS["retention_rate"]), 0.05)
@@ -324,12 +324,13 @@ def main() -> None:
                 st.dataframe(fin_df, hide_index=True, use_container_width=True)
 
             with col_fed:
-                st.markdown("#### 🌐 Federated Client Breakdown")
+                st.markdown("#### 🌐 Federated Geographic Silo Breakdown")
                 bd_rows = [
                     {
                         "Base Model": b["Base_Model"],
                         "Strategy": b["Strategy"],
                         "Client": f"Client {b['Client_ID']}",
+                        "Regional Silo": b.get("Region_Name", f"Client {b['Client_ID']}"),
                         "Aggregation Weight": round(float(b["Aggregation_Weight"]), 4),
                         "Client Churn Prob": round(float(b["Probabilities"][0]), 4),
                     }
@@ -523,32 +524,35 @@ def main() -> None:
     # TAB 3 — RESEARCH BENCHMARKS
     # ══════════════════════════════════════════════════════════════════════════
     with tab_bench:
-        st.subheader("Research Summary & Benchmarks (IBM Telco Dataset)")
+        st.subheader("FedRetain Research Summary & Benchmarks (IBM Telco Geographic Cross-Silo)")
         st.markdown(
-            "Key results from the thesis **Profit-Aware Churn Prediction with Federated Learning** "
-            "(7,043 raw customers, 27 zero-leakage features, SMOTENC balanced splits, 2 virtual federated clients)."
+            "Results from **FedRetain: A Profit-Aware Federated Decision Framework Balancing Fairness, and Explainability in Customer Retention** "
+            "(7,043 raw customers, 27 zero-leakage features, **3 real geographic non-IID silos** partitioned by Latitude with strictly per-silo SMOTENC)."
         )
+
+        if "client_summary_df" in bundle:
+            st.markdown("#### Geographic Cross-Silo Partitioning (Non-IID Regional Clients)")
+            st.dataframe(bundle["client_summary_df"], hide_index=True, use_container_width=True)
 
         r1, r2 = st.columns(2)
         with r1:
-            st.markdown("#### Table 5.2 — Thesis Objective-Based Best Configurations")
-            t52 = pd.DataFrame(
+            st.markdown("#### Objective-Based Optimal Configurations (v4 Notebook)")
+            t_v4 = pd.DataFrame(
                 [
-                    ["Profit-optimized", "CatBoost + StateCoreFed", 0.31, 0.847, 0.929, 0.858, "$1,174,998", "$588,218"],
-                    ["e-Profits-optimized", "CatBoost + StateCoreFed", 0.31, 0.847, 0.929, 0.858, "$1,174,998", "$588,218"],
-                    ["Accuracy-optimized", "SoftVoting + FedPerformanceWeighted", 0.57, 0.874, 0.840, 0.869, "$1,058,451", "$531,188"],
-                    ["Fairness-constrained", "TabPFN + StateCoreFed", 0.32, 0.859, 0.903, 0.865, "$1,140,613", "$575,965"],
-                    ["Dynamic-Balanced", "CatBoost + AdaptiveFedProfit", 0.30, 0.846, 0.938, 0.859, "$1,186,005", "$595,774"],
+                    ["Profit-Optimized", "XGBoost_StateCoreFed", 0.30, 0.8127, 0.9344, 0.8330, "$1,209,261", "$592,130"],
+                    ["e-Profits-Optimized (TRR)", "XGBoost_StateCoreFed", 0.30, 0.8127, 0.9344, 0.8330, "$1,209,261", "$592,130"],
+                    ["Accuracy-Optimized (Peak)", "SoftVoting_AdaptiveFedProfit", 0.46, 0.8764, 0.8610, 0.8745, "$1,112,810", "—"],
+                    ["Fairness-Constrained", "TabPFN_StateCoreFed", 0.30, 0.8649, 0.8726, 0.8659, "$1,124,704", "$558,464"],
+                    ["Dynamic-Balanced", "XGBoost_StateCoreFed", 0.30, 0.8127, 0.9344, 0.8330, "$1,209,261", "$592,130"],
                 ],
                 columns=["Objective", "Method", "Threshold", "Accuracy", "Recall", "F1", "Total Profit", "e-Profits"],
             )
-            st.dataframe(t52, hide_index=True, use_container_width=True)
+            st.dataframe(t_v4, hide_index=True, use_container_width=True)
 
-            st.markdown("#### Active Bundle Client Validation Metrics")
+            st.markdown("#### Active Bundle Silo Validation Metrics")
+            cols_show = [c for c in ["Model", "Client_ID", "Region_Name", "Accuracy", "Recall", "F1", "ROC_AUC", "Avg_Fairness_Gap"] if c in bundle["client_model_metrics_df"].columns]
             st.dataframe(
-                bundle["client_model_metrics_df"][
-                    ["Model", "Client_ID", "Accuracy", "Recall", "F1", "ROC_AUC", "Avg_Fairness_Gap"]
-                ].round(4),
+                bundle["client_model_metrics_df"][cols_show].round(4),
                 hide_index=True,
                 use_container_width=True,
             )
@@ -570,10 +574,25 @@ def main() -> None:
                 xaxis_title="Tenure (Months)",
                 yaxis_title="Estimated Survival Probability S(t)",
                 yaxis=dict(range=[0, 1.05]),
-                height=380,
+                height=340,
                 margin=dict(l=10, r=10, t=20, b=10),
             )
             st.plotly_chart(fig_km, use_container_width=True)
+
+            st.markdown("#### Top Features by Federated Permutation Importance (AUC Drop)")
+            perm_df = pd.DataFrame(
+                [
+                    ["Dependents", 0.0472],
+                    ["Contract", 0.0448],
+                    ["Tech Support", 0.0165],
+                    ["Tenure Months", 0.0132],
+                    ["Internet Service", 0.0129],
+                    ["Online Security", 0.0118],
+                    ["SupportRisk", 0.0111],
+                ],
+                columns=["Feature", "AUC Drop"],
+            )
+            st.dataframe(perm_df, hide_index=True, use_container_width=True)
 
 
 if __name__ == "__main__":

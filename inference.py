@@ -149,30 +149,30 @@ DEFAULT_BUSINESS_PARAMS: Dict[str, Any] = {
 
 OBJECTIVE_PRESETS: Dict[str, Dict[str, Any]] = {
     "Profit-Maximising (Report Optimal)": {
-        "method": "CatBoost_StateCoreFed",
-        "threshold": 0.31,
-        "description": "Maximises Total Business Profit ($1,174,998 in thesis test evaluation).",
+        "method": "XGBoost_StateCoreFed",
+        "threshold": 0.30,
+        "description": "Maximises Total Business Profit ($1,209,261 in v4 3-silo geographic evaluation).",
     },
     "e-Profits-Maximising (TRR Optimal)": {
-        "method": "CatBoost_StateCoreFed",
-        "threshold": 0.31,
-        "description": "Maximises expected e-Profits using Kaplan-Meier TRR ($588,218 in thesis).",
+        "method": "XGBoost_StateCoreFed",
+        "threshold": 0.30,
+        "description": "Maximises expected e-Profits using Kaplan-Meier TRR ($592,130 in v4 evaluation).",
     },
-    "Accuracy-Maximising": {
-        "method": "SoftVoting_AllModels_FedPerformanceWeighted",
-        "threshold": 0.57,
-        "description": "Maximises classification accuracy (87.36% in thesis test evaluation).",
+    "Accuracy-Maximising (87.64% Peak)": {
+        "method": "SoftVoting_AdaptiveFedProfit",
+        "threshold": 0.46,
+        "description": "Maximises classification accuracy (87.64% accuracy, 0.8745 F1 in v4 evaluation).",
     },
     "Fairness-Constrained": {
         "method": "TabPFN_StateCoreFed",
-        "fallback_method": "CatBoost_StateCoreFed",
-        "threshold": 0.32,
-        "description": "Minimises Gender & Senior Citizen fairness gap while preserving >97% profit.",
+        "fallback_method": "XGBoost_StateCoreFed",
+        "threshold": 0.30,
+        "description": "Minimises Gender & Senior Citizen fairness gap (0.049 avg gap) with $1,124,704 profit.",
     },
     "Dynamic-Balanced": {
-        "method": "CatBoost_AdaptiveFedProfit",
+        "method": "XGBoost_StateCoreFed",
         "threshold": 0.30,
-        "description": "Balances high churn recall with profit-calibrated AdaptiveFedProfit weights.",
+        "description": "Best balanced trade-off score (0.9176) across accuracy, recall, and profit.",
     },
 }
 
@@ -212,7 +212,10 @@ def get_available_methods(bundle: Dict[str, Any], include_tabpfn: bool = True) -
             if strat in bundle["aggregation_weights"].get(base, {}):
                 methods.append(f"{base}_{strat}")
     for strat in AGGREGATION_STRATEGIES:
-        methods.append(f"SoftVoting_AllModels_{strat}")
+        if strat == "AdaptiveFedProfit":
+            methods.append("SoftVoting_AdaptiveFedProfit")
+        else:
+            methods.append(f"SoftVoting_AllModels_{strat}")
     methods.append("SoftVoting_Global")
     return methods
 
@@ -453,6 +456,7 @@ def _aggregate_base_strategy(
                     "Base_Model": base_model,
                     "Strategy": strategy,
                     "Client_ID": cid,
+                    "Region_Name": info.get("region_name", f"Client {cid}"),
                     "Aggregation_Weight": w,
                     "Probabilities": prob,
                 }
@@ -490,8 +494,12 @@ def predict_federated(
             raise ValueError("No trained models available in bundle.")
         return np.mean(all_probs, axis=0), all_breakdown
 
-    if method_name.startswith("SoftVoting_AllModels_"):
-        strategy = method_name.replace("SoftVoting_AllModels_", "")
+    if method_name == "SoftVoting_AdaptiveFedProfit" or method_name.startswith("SoftVoting_AllModels_"):
+        strategy = (
+            "AdaptiveFedProfit"
+            if method_name == "SoftVoting_AdaptiveFedProfit"
+            else method_name.replace("SoftVoting_AllModels_", "")
+        )
         probs: List[np.ndarray] = []
         all_breakdown = []
         for base in active_bases:
@@ -737,6 +745,8 @@ def explain_single_customer_shap(
     # Determine which tree models & strategy weights apply
     if method_name == "SoftVoting_Global":
         pairs = [(b, "StateCoreFed") for b in ("CatBoost", "XGBoost", "LightGBM")]
+    elif method_name == "SoftVoting_AdaptiveFedProfit":
+        pairs = [(b, "AdaptiveFedProfit") for b in ("CatBoost", "XGBoost", "LightGBM")]
     elif method_name.startswith("SoftVoting_AllModels_"):
         strat = method_name.replace("SoftVoting_AllModels_", "")
         pairs = [(b, strat) for b in ("CatBoost", "XGBoost", "LightGBM")]

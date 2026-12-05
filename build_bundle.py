@@ -1,6 +1,7 @@
 """
-Builds `artifacts/notebook_inference_bundle.joblib` matching the exact 27-feature
-pipeline and hyperparameters in `final_federated_churn_v3.ipynb`.
+Builds `artifacts/notebook_inference_bundle.joblib` matching the exact 27-feature,
+3-silo real geographic cross-silo pipeline and hyperparameters in
+`finalcode/churn_v4_geographic 87.64acc.ipynb`.
 
 Usage:
     python build_bundle.py                # Trains XGBoost, LightGBM, CatBoost locally
@@ -29,7 +30,7 @@ from sklearn.metrics import (
     recall_score,
     roc_auc_score,
 )
-from sklearn.model_selection import StratifiedKFold, train_test_split
+from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import OneHotEncoder, OrdinalEncoder, StandardScaler
 from xgboost import XGBClassifier
 
@@ -44,7 +45,7 @@ from inference import (
 )
 
 RANDOM_STATE = 42
-NUM_CLIENTS = 2
+CLIENT_SPLIT_MODE = "geographic_3"
 PROFIT_ALPHA = 0.5
 DATA_FILE = "Telco_customer_churn.xlsx"
 BUNDLE_PATH = os.path.join("artifacts", "notebook_inference_bundle.joblib")
@@ -63,10 +64,10 @@ AFP_MIN_WEIGHT = 1e-6
 AFP_PROFIT_CLIP = 0.01
 
 
-def oversample_set_50_50(X_in, y_in, cltv_in, gen_in, sen_in, rsn_in, core_in):
+def oversample_set_50_50(X_in, y_in, cltv_in, gen_in, sen_in, rsn_in, core_in, random_state=RANDOM_STATE):
     n_neg = int((y_in == 0).sum())
     n_pos = int((y_in == 1).sum())
-    if n_pos >= n_neg:
+    if n_pos >= n_neg or n_pos < 2:
         return (
             X_in.copy().reset_index(drop=True),
             y_in.copy().reset_index(drop=True),
@@ -94,7 +95,7 @@ def oversample_set_50_50(X_in, y_in, cltv_in, gen_in, sen_in, rsn_in, core_in):
     sampler = SMOTENC(
         categorical_features=cat_indices,
         sampling_strategy={0: n_neg, 1: n_neg},
-        random_state=RANDOM_STATE,
+        random_state=random_state,
         k_neighbors=min(5, max(1, n_pos - 1)),
     )
     X_res_bundled, y_res = sampler.fit_resample(X_bundled, y_in)
@@ -126,12 +127,26 @@ def build_bundle(with_tabpfn: bool = False) -> None:
     state_core_group = df["City"].astype(str).copy()
     city_options = sorted(df["City"].dropna().astype(str).unique().tolist())
 
+    # Authentic Regional Client Silos from Latitude (Cell 8)
+    _lat = pd.to_numeric(df["Latitude"], errors="coerce")
+    _lat = _lat.fillna(_lat.median())
+    geo_region = pd.Series(
+        np.select(
+            [_lat < 34.8, (_lat >= 34.8) & (_lat < 37.0), _lat >= 37.0],
+            ["SoCal_Metro", "Central_Region", "NorCal_BayArea"],
+            default="SoCal_Metro",
+        ),
+        index=df.index,
+        name="GeoRegion",
+    )
+
     X_raw_20 = df[RAW_FEATURE_COLS].copy()
     X_fe = add_feature_engineering(X_raw_20)
     feature_order = X_fe.columns.tolist()
     print(f"Feature shape: {X_fe.shape} (categorical={len(CATEGORICAL_COLS)}, numerical={len(NUMERICAL_COLS)})")
 
-    # 3-way split (80 / 10 / 10) matching Cell 12
+    # 3-way split (80 / 10 / 10) stratified by Churn + GeoRegion (Cell 12)
+    strat_key = y.astype(str) + "_" + geo_region.astype(str)
     (
         X_train_full, X_test_raw,
         y_train_full, y_test_raw,
@@ -140,10 +155,13 @@ def build_bundle(with_tabpfn: bool = False) -> None:
         senior_train_full, senior_test_raw,
         reason_train_full, reason_test_raw,
         core_train_full, core_test_raw,
+        region_train_full, _,
     ) = train_test_split(
-        X_fe, y, cltv, protected_gender, protected_senior, churn_reason, state_core_group,
-        test_size=0.10, random_state=RANDOM_STATE, stratify=y,
+        X_fe, y, cltv, protected_gender, protected_senior, churn_reason, state_core_group, geo_region,
+        test_size=0.10, random_state=RANDOM_STATE, stratify=strat_key,
     )
+
+    strat_key_full = y_train_full.astype(str) + "_" + region_train_full.astype(str)
     (
         X_train_raw, X_val_raw,
         y_train_raw, y_val_raw,
@@ -152,36 +170,76 @@ def build_bundle(with_tabpfn: bool = False) -> None:
         senior_train_raw, senior_val_raw,
         reason_train_raw, reason_val_raw,
         core_train_raw, core_val_raw,
+        region_train_raw, _,
     ) = train_test_split(
         X_train_full, y_train_full, cltv_train_full,
-        gender_train_full, senior_train_full, reason_train_full, core_train_full,
-        test_size=0.1111, random_state=RANDOM_STATE, stratify=y_train_full,
+        gender_train_full, senior_train_full, reason_train_full, core_train_full, region_train_full,
+        test_size=0.1111, random_state=RANDOM_STATE, stratify=strat_key_full,
     )
 
-    X_train, y_train, cltv_train, gender_train, senior_train, reason_train, core_train = oversample_set_50_50(
-        X_train_raw, y_train_raw, cltv_train_raw, gender_train_raw, senior_train_raw, reason_train_raw, core_train_raw
-    )
     X_val, y_val, cltv_val, gender_val, senior_val, _, _ = oversample_set_50_50(
         X_val_raw, y_val_raw, cltv_val_raw, gender_val_raw, senior_val_raw, reason_val_raw, core_val_raw
     )
     X_test, y_test, cltv_test, gender_test, senior_test, _, _ = oversample_set_50_50(
         X_test_raw, y_test_raw, cltv_test_raw, gender_test_raw, senior_test_raw, reason_test_raw, core_test_raw
     )
-    print(f"Split sizes (balanced): Train={len(y_train)}, Val={len(y_val)}, Test={len(y_test)}")
 
-    # Virtual clients (Cell 13)
-    skf = StratifiedKFold(n_splits=NUM_CLIENTS, shuffle=True, random_state=RANDOM_STATE)
+    # Create real geographic cross-silo clients with strictly local SMOTENC (Cell 13)
+    region_order = sorted(region_train_raw.unique().tolist())
     clients = []
-    for cid, (_, idx) in enumerate(skf.split(X_train, y_train), start=1):
+    client_summary_rows = []
+    total_groups = max(1, state_core_group.nunique())
+
+    for client_id, r_name in enumerate(region_order, start=1):
+        mask = (region_train_raw == r_name).values
+        X_raw_c = X_train_raw.iloc[mask].reset_index(drop=True)
+        y_raw_c = y_train_raw.iloc[mask].reset_index(drop=True)
+        cltv_raw_c = cltv_train_raw.iloc[mask].reset_index(drop=True)
+        gen_raw_c = gender_train_raw.iloc[mask].reset_index(drop=True)
+        sen_raw_c = senior_train_raw.iloc[mask].reset_index(drop=True)
+        rsn_raw_c = reason_train_raw.iloc[mask].reset_index(drop=True)
+        core_raw_c = core_train_raw.iloc[mask].reset_index(drop=True)
+
+        X_c, y_c, cltv_c, gen_c, sen_c, _, core_c = oversample_set_50_50(
+            X_raw_c, y_raw_c, cltv_raw_c, gen_raw_c, sen_raw_c, rsn_raw_c, core_raw_c,
+            random_state=RANDOM_STATE + client_id,
+        )
+        grp_shares = core_c.value_counts(normalize=True).values
+        core_div = float(1.0 - np.sum(np.square(grp_shares)))
+        core_cov = float(core_c.nunique() / total_groups)
+
         clients.append(
             {
-                "client_id": cid,
-                "X": X_train.iloc[idx].reset_index(drop=True),
-                "y": y_train.iloc[idx].reset_index(drop=True),
-                "cltv": cltv_train.iloc[idx].reset_index(drop=True),
-                "core_group": core_train.iloc[idx].reset_index(drop=True),
+                "client_id": client_id,
+                "region_name": r_name,
+                "raw_samples": len(y_raw_c),
+                "X": X_c,
+                "y": y_c,
+                "cltv": cltv_c,
+                "core_group": core_c,
             }
         )
+        client_summary_rows.append(
+            {
+                "Client_ID": client_id,
+                "Region_Name": r_name,
+                "Raw_Samples": len(y_raw_c),
+                "Raw_Churn_Rate": round(float(y_raw_c.mean()), 4),
+                "Balanced_Samples": len(y_c),
+                "Mean_CLTV": round(float(cltv_c.mean()), 2),
+                "Unique_Cities": int(core_c.nunique()),
+                "Core_Coverage": round(core_cov, 4),
+                "Core_Diversity": round(core_div, 4),
+            }
+        )
+
+    client_summary_df = pd.DataFrame(client_summary_rows)
+    X_train = pd.concat([c["X"] for c in clients], ignore_index=True)
+    y_train = pd.concat([c["y"] for c in clients], ignore_index=True)
+    cltv_train = pd.concat([c["cltv"] for c in clients], ignore_index=True)
+
+    print(f"Split sizes (balanced): Train={len(y_train)} across {len(clients)} geographic silos, Val={len(y_val)}, Test={len(y_test)}")
+    print(client_summary_df.to_string(index=False))
 
     # Preprocessors (Cell 14)
     ohe = OneHotEncoder(handle_unknown="ignore", sparse_output=False)
@@ -229,7 +287,7 @@ def build_bundle(with_tabpfn: bool = False) -> None:
     )
     eprofit_arr = float(1.0 - y_train.mean())
 
-    # Train local client models (Cell 19 & 20)
+    # Train local client models with v4 Cell 19 hyperparameters
     local_models: Dict[str, List[Dict[str, Any]]] = {"XGBoost": [], "LightGBM": [], "CatBoost": [], "TabPFN": []}
 
     if with_tabpfn:
@@ -237,53 +295,52 @@ def build_bundle(with_tabpfn: bool = False) -> None:
 
     for c in clients:
         cid = c["client_id"]
+        rname = c["region_name"]
         w = compute_weights(c["y"], c["cltv"])
         X_ohe_c = to_ohe(c["X"])
         X_cat_c = to_catboost(c["X"])
-        cat_indices = [X_cat_c.columns.get_loc(col) for col in CATEGORICAL_COLS]
 
-        print(f"Training Client {cid}/{NUM_CLIENTS}...")
+        print(f"Training Client {cid}/{len(clients)} ({rname})...")
         xgb = XGBClassifier(
-            n_estimators=300, max_depth=5, learning_rate=0.035, subsample=0.85,
-            colsample_bytree=0.8, min_child_weight=3, gamma=0.1, reg_alpha=0.2,
-            reg_lambda=2.0, objective="binary:logistic", eval_metric="logloss",
+            n_estimators=250, max_depth=6, learning_rate=0.03, subsample=0.8,
+            colsample_bytree=0.8, min_child_weight=1, gamma=0.2, reg_alpha=0.1,
+            reg_lambda=3.0, objective="binary:logistic", eval_metric="logloss",
             scale_pos_weight=1.0, random_state=RANDOM_STATE, n_jobs=-1,
         )
         xgb.fit(X_ohe_c, c["y"], sample_weight=w)
-        local_models["XGBoost"].append({"client_id": cid, "model": xgb, "num_samples": len(c["y"])})
+        local_models["XGBoost"].append({"client_id": cid, "region_name": rname, "model": xgb, "num_samples": len(c["y"])})
 
         lgb = LGBMClassifier(
-            n_estimators=450, max_depth=5, num_leaves=30, learning_rate=0.035,
-            subsample=0.85, subsample_freq=1, colsample_bytree=0.85, min_child_samples=25,
-            reg_alpha=0.3, reg_lambda=1.5, class_weight=None,
+            n_estimators=400, max_depth=6, num_leaves=40, learning_rate=0.04,
+            subsample=0.9, subsample_freq=1, colsample_bytree=0.85, min_child_samples=40,
+            reg_alpha=0.5, reg_lambda=0.5, class_weight=None,
             random_state=RANDOM_STATE, n_jobs=-1, verbose=-1,
         )
         lgb.fit(X_ohe_c, c["y"], sample_weight=w)
-        local_models["LightGBM"].append({"client_id": cid, "model": lgb, "num_samples": len(c["y"])})
+        local_models["LightGBM"].append({"client_id": cid, "region_name": rname, "model": lgb, "num_samples": len(c["y"])})
 
         cat = CatBoostClassifier(
-            iterations=600, depth=6, learning_rate=0.04, l2_leaf_reg=4.0,
+            iterations=600, depth=5, learning_rate=0.05, l2_leaf_reg=5,
             border_count=128, loss_function="Logloss", eval_metric="Accuracy",
             random_seed=RANDOM_STATE, verbose=False, class_weights=[1.0, 1.0],
         )
-        cat.fit(X_cat_c, c["y"], cat_features=cat_indices, sample_weight=w)
-        local_models["CatBoost"].append({"client_id": cid, "model": cat, "num_samples": len(c["y"])})
+        cat.fit(X_cat_c, c["y"], cat_features=CATEGORICAL_COLS, sample_weight=w)
+        local_models["CatBoost"].append({"client_id": cid, "region_name": rname, "model": cat, "num_samples": len(c["y"])})
 
         if with_tabpfn:
             try:
                 from tabpfn_client import TabPFNClassifier
                 tab = TabPFNClassifier(model_path="v3.5_default", n_estimators=8)
                 tab.fit(to_tabpfn(c["X"]), c["y"].values)
-                local_models["TabPFN"].append({"client_id": cid, "model": tab, "num_samples": len(c["y"])})
-                print(f"  TabPFN trained for Client {cid}.")
+                local_models["TabPFN"].append({"client_id": cid, "region_name": rname, "model": tab, "num_samples": len(c["y"])})
+                print(f"  TabPFN trained for Client {cid} ({rname}).")
             except Exception as exc:
-                print(f"  TabPFN skipped for Client {cid}: {exc}")
+                print(f"  TabPFN skipped for Client {cid} ({rname}): {exc}")
 
     # Validation metrics per client (Cell 21)
     X_val_ohe = to_ohe(X_val)
     X_val_cat = to_catboost(X_val)
     X_val_tab = to_tabpfn(X_val)
-    total_groups = max(1, state_core_group.nunique())
 
     val_rows = []
     val_prob_cache: Dict[str, Dict[int, np.ndarray]] = {}
@@ -309,6 +366,7 @@ def build_bundle(with_tabpfn: bool = False) -> None:
                 {
                     "Model": model_name,
                     "Client_ID": cid,
+                    "Region_Name": c_obj["region_name"],
                     "Num_Samples": info["num_samples"],
                     "Accuracy": float(accuracy_score(y_val, y_pred)),
                     "Precision": float(precision_score(y_val, y_pred, zero_division=0)),
@@ -326,7 +384,7 @@ def build_bundle(with_tabpfn: bool = False) -> None:
 
     client_model_metrics_df = pd.DataFrame(val_rows)
     print("\nClient Validation Summary:")
-    print(client_model_metrics_df[["Model", "Client_ID", "Accuracy", "Recall", "F1", "ROC_AUC", "Avg_Fairness_Gap"]].to_string(index=False))
+    print(client_model_metrics_df[["Model", "Client_ID", "Region_Name", "Accuracy", "Recall", "F1", "ROC_AUC", "Avg_Fairness_Gap"]].to_string(index=False))
 
     # Compute Aggregation Weights (Cell 24 & Cell 29)
     aggregation_weights: Dict[str, Dict[str, Dict[int, float]]] = {}
@@ -378,20 +436,34 @@ def build_bundle(with_tabpfn: bool = False) -> None:
             "AdaptiveFedProfit": norm(afp_scores),
         }
 
-    # Quick sanity check on Test Set for CatBoost_StateCoreFed @ 0.31
-    cat_infos = local_models["CatBoost"]
-    cat_w = aggregation_weights["CatBoost"]["StateCoreFed"]
+    # Test sanity checks matching v4 objectives
+    X_test_ohe = to_ohe(X_test)
     X_test_cat = to_catboost(X_test)
-    cat_prob_test = np.sum([cat_w[i["client_id"]] * i["model"].predict_proba(X_test_cat)[:, 1] for i in cat_infos], axis=0)
-    cat_pred_31 = (cat_prob_test >= 0.31).astype(int)
-    tp = (y_test.values == 1) & (cat_pred_31 == 1)
-    fp = (y_test.values == 0) & (cat_pred_31 == 1)
-    test_profit_31 = (0.60 * cltv_test.values[tp] - 50.0).sum() - 50.0 * fp.sum()
+    xgb_w = aggregation_weights["XGBoost"]["StateCoreFed"]
+    xgb_prob_test = np.sum([xgb_w[i["client_id"]] * i["model"].predict_proba(X_test_ohe)[:, 1] for i in local_models["XGBoost"]], axis=0)
+    xgb_pred_30 = (xgb_prob_test >= 0.30).astype(int)
+    tp = (y_test.values == 1) & (xgb_pred_30 == 1)
+    fp = (y_test.values == 0) & (xgb_pred_30 == 1)
+    test_profit_30 = (0.60 * cltv_test.values[tp] - 50.0).sum() - 50.0 * fp.sum()
     print(
-        f"\nTest Sanity Check — CatBoost_StateCoreFed @ 0.31: "
-        f"Acc={accuracy_score(y_test, cat_pred_31):.4f}, "
-        f"Recall={recall_score(y_test, cat_pred_31):.4f}, "
-        f"Total_Profit=${test_profit_31:,.2f}"
+        f"\nTest Sanity Check — XGBoost_StateCoreFed @ 0.30: "
+        f"Acc={accuracy_score(y_test, xgb_pred_30):.4f}, "
+        f"Recall={recall_score(y_test, xgb_pred_30):.4f}, "
+        f"Total_Profit=${test_profit_30:,.2f}"
+    )
+
+    afp_probs = []
+    for mname in ("XGBoost", "LightGBM", "CatBoost"):
+        wmap = aggregation_weights[mname]["AdaptiveFedProfit"]
+        X_in = X_test_cat if mname == "CatBoost" else X_test_ohe
+        afp_probs.append(np.sum([wmap[i["client_id"]] * i["model"].predict_proba(X_in)[:, 1] for i in local_models[mname]], axis=0))
+    sv_afp_prob = np.mean(afp_probs, axis=0)
+    sv_pred_46 = (sv_afp_prob >= 0.46).astype(int)
+    print(
+        f"Test Sanity Check — SoftVoting_AdaptiveFedProfit (3 local models) @ 0.46: "
+        f"Acc={accuracy_score(y_test, sv_pred_46):.4f}, "
+        f"Recall={recall_score(y_test, sv_pred_46):.4f}, "
+        f"F1={f1_score(y_test, sv_pred_46):.4f}"
     )
 
     bundle = {
@@ -408,6 +480,7 @@ def build_bundle(with_tabpfn: bool = False) -> None:
         "cltv_max_train": cltv_max_train,
         "km_survival_table": km_survival_table,
         "eprofit_arr": eprofit_arr,
+        "client_summary_df": client_summary_df,
         "client_model_metrics_df": client_model_metrics_df,
         "aggregation_weights": aggregation_weights,
         "default_business_params": DEFAULT_BUSINESS_PARAMS,
@@ -420,7 +493,7 @@ def build_bundle(with_tabpfn: bool = False) -> None:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Build compressed federated churn inference bundle.")
+    parser = argparse.ArgumentParser(description="Build compressed federated churn inference bundle (v4 geographic).")
     parser.add_argument("--with-tabpfn", action="store_true", help="Include TabPFN client models (requires TABPFN_TOKEN).")
     args = parser.parse_args()
     build_bundle(with_tabpfn=args.with_tabpfn)
