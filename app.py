@@ -683,7 +683,7 @@ def main() -> None:
         }
         </style>
         <div style="text-align: center; color: #888888; font-size: 0.8rem; line-height: 1.4; margin-top: 2rem; margin-bottom: 0; padding: 0.75rem 0 0.25rem 0; border-top: 1px solid rgba(128, 128, 128, 0.2);">
-            Asif Iqbal &bull; Juairia Moumie &bull; Fowjia Binta Karim<br>
+            Asif Iqbal<br>
             Dept. of CSE, University of Asia Pacific (UAP)
         </div>
         """,
