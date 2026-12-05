@@ -573,13 +573,16 @@ def main() -> None:
                 [
                     ["Profit-Optimized", "XGBoost_StateCoreFed", 0.30, 0.8127, 0.9344, 0.8330, "$1,209,261", "$592,130"],
                     ["e-Profits-Optimized (TRR)", "XGBoost_StateCoreFed", 0.30, 0.8127, 0.9344, 0.8330, "$1,209,261", "$592,130"],
-                    ["Accuracy-Optimized (Peak)", "SoftVoting_AdaptiveFedProfit", 0.46, 0.8764, 0.8610, 0.8745, "$1,112,810", "—"],
+                    ["Accuracy-Optimized (Peak)", "SoftVoting_AdaptiveFedProfit", 0.46, 0.8764, 0.8610, 0.8745, "$1,112,810", "~$541,308"],
                     ["Fairness-Constrained", "TabPFN_StateCoreFed", 0.30, 0.8649, 0.8726, 0.8659, "$1,124,704", "$558,464"],
                     ["Dynamic-Balanced", "XGBoost_StateCoreFed", 0.30, 0.8127, 0.9344, 0.8330, "$1,209,261", "$592,130"],
                 ],
                 columns=["Objective", "Method", "Threshold", "Accuracy", "Recall", "F1", "Total Profit", "e-Profits"],
             )
             st.dataframe(t_v4, hide_index=True, use_container_width=True)
+            st.caption(
+                "Note: Accuracy-Optimized e-Profits (~$541,308) is approximated from the 1,036-row balanced test e-Profits/Total-Profit ratio (0.4864)."
+            )
 
             st.markdown("#### Active Bundle Silo Validation Metrics")
             cols_show = [c for c in ["Model", "Client_ID", "Region_Name", "Accuracy", "Recall", "F1", "ROC_AUC", "Avg_Fairness_Gap"] if c in bundle["client_model_metrics_df"].columns]
@@ -625,6 +628,41 @@ def main() -> None:
                 columns=["Feature", "AUC Drop"],
             )
             st.dataframe(perm_df, hide_index=True, use_container_width=True)
+
+        st.divider()
+        st.markdown("#### 🧠 TabPFN Experimental Benchmark Results (from v4 Geographic Notebook)")
+        st.caption(
+            "Recorded from `churn_v4_geographic` with `TabPFNClassifier (v3.5_default)` across the 3 geographic silos "
+            "(live interactive scoring uses the 3 offline local models for fast API-free execution)."
+        )
+        t_col1, t_col2 = st.columns(2)
+        with t_col1:
+            st.markdown("**TabPFN Per-Silo Validation Performance (Threshold = 0.50)**")
+            tabpfn_val_df = pd.DataFrame(
+                [
+                    [1, "Central_Region", 0.8436, 0.8886, 0.7857, 0.8340, 0.9383, 0.0462],
+                    [2, "NorCal_BayArea", 0.8533, 0.9316, 0.7625, 0.8386, 0.9384, 0.0740],
+                    [3, "SoCal_Metro", 0.8697, 0.9423, 0.7876, 0.8580, 0.9430, 0.0620],
+                ],
+                columns=["Client_ID", "Region_Name", "Accuracy", "Precision", "Recall", "F1", "ROC_AUC", "Avg_Fairness_Gap"],
+            )
+            st.dataframe(tabpfn_val_df, hide_index=True, use_container_width=True)
+
+        with t_col2:
+            st.markdown("**TabPFN Federated Test Performance**")
+            tabpfn_test_df = pd.DataFrame(
+                [
+                    ["TabPFN_FedFairnessWeighted", 0.34, 0.8736, 0.8571, 0.8714, 0.9451, "$1,106,084", "—"],
+                    ["TabPFN_FedPerformanceWeighted", 0.34, 0.8736, 0.8571, 0.8714, 0.9450, "$1,106,084", "—"],
+                    ["TabPFN_FedBagging", 0.34, 0.8736, 0.8571, 0.8714, 0.9450, "$1,106,084", "—"],
+                    ["TabPFN_AdaptiveFedProfit", 0.34, 0.8726, 0.8552, 0.8703, 0.9451, "$1,104,009", "—"],
+                    ["TabPFN_StateCoreFed (Fairness Best)", 0.30, 0.8649, 0.8726, 0.8659, 0.9450, "$1,124,704", "0.0490"],
+                    ["TabPFN_FedFairnessWeighted", 0.30, 0.8668, 0.8745, 0.8678, 0.9451, "$1,127,831", "0.0509"],
+                    ["TabPFN_StateCoreFed (Default)", 0.50, 0.8514, 0.7510, 0.8348, 0.9450, "$972,131", "0.0655"],
+                ],
+                columns=["Method", "Threshold", "Accuracy", "Recall", "F1", "ROC_AUC", "Total_Profit", "Avg_Fairness_Gap"],
+            )
+            st.dataframe(tabpfn_test_df, hide_index=True, use_container_width=True)
 
 
 if __name__ == "__main__":
