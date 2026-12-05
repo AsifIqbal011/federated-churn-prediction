@@ -63,13 +63,17 @@ def _read_tabpfn_secret() -> bool:
 
 
 def _build_sample_bulk_df(bundle: Dict[str, Any]) -> pd.DataFrame:
-    """Create a balanced sample template (or load 30 stratified rows from Excel if present)."""
+    """Create a balanced representative sample (50 non-churn + 50 churn real rows from Excel if present)."""
     if os.path.exists("Telco_customer_churn.xlsx"):
         df = pd.read_excel("Telco_customer_churn.xlsx")
         cols = [c for c in RAW_FEATURE_COLS + ["CLTV", "Churn Value", "Churn Reason"] if c in df.columns]
         if "Churn Value" in df.columns:
-            return df[cols].groupby("Churn Value", group_keys=False).head(15).reset_index(drop=True)
-        return df[cols].head(30).copy()
+            neg = df[df["Churn Value"] == 0][cols]
+            pos = df[df["Churn Value"] == 1][cols]
+            s_neg = neg.sample(n=min(50, len(neg)), random_state=42)
+            s_pos = pos.sample(n=min(50, len(pos)), random_state=42)
+            return pd.concat([s_neg, s_pos], ignore_index=True)
+        return df[cols].sample(n=min(100, len(df)), random_state=42).reset_index(drop=True)
 
     rows = [
         {
@@ -217,52 +221,80 @@ def main() -> None:
     # ══════════════════════════════════════════════════════════════════════════
     with tab_single:
         st.subheader("Enter Customer Profile")
+        st.caption(
+            "Only the **8 highest-impact predictors** are shown below. "
+            "`Total Charges` is auto-calculated (`Tenure × Monthly Charges`) and secondary fields use realistic defaults unless customized in **Optional Details**."
+        )
         cities: List[str] = bundle.get("city_options", ["Los Angeles"])
         default_city_idx = cities.index("Los Angeles") if "Los Angeles" in cities else 0
+        default_cltv = float(bundle.get("cltv_median_train", 4527.0))
 
         with st.form("single_customer_form"):
-            c1, c2, c3 = st.columns(3)
-
-            with c1:
-                st.markdown("**Demographics & Location**")
-                city = st.selectbox("City", cities, index=default_city_idx)
-                gender = st.selectbox("Gender", FEATURE_OPTIONS["Gender"])
-                senior = st.selectbox("Senior Citizen", FEATURE_OPTIONS["Senior Citizen"])
-                partner = st.selectbox("Partner", FEATURE_OPTIONS["Partner"])
-                dependents = st.selectbox("Dependents", FEATURE_OPTIONS["Dependents"])
-                tenure = st.number_input("Tenure Months", min_value=0, max_value=72, value=8, step=1)
-                cltv = st.number_input(
-                    "CLTV ($)",
-                    min_value=0.0,
-                    max_value=20000.0,
-                    value=5200.0,
-                    step=50.0,
-                    help="Customer Lifetime Value used for profit weighting & evaluation (never leaked to models).",
-                )
-
-            with c2:
-                st.markdown("**Subscribed Services**")
-                phone = st.selectbox("Phone Service", FEATURE_OPTIONS["Phone Service"])
-                mult_lines = st.selectbox("Multiple Lines", FEATURE_OPTIONS["Multiple Lines"])
-                internet = st.selectbox("Internet Service", FEATURE_OPTIONS["Internet Service"])
-                online_sec = st.selectbox("Online Security", FEATURE_OPTIONS["Online Security"])
-                online_bak = st.selectbox("Online Backup", FEATURE_OPTIONS["Online Backup"])
-                dev_prot = st.selectbox("Device Protection", FEATURE_OPTIONS["Device Protection"])
-                tech_sup = st.selectbox("Tech Support", FEATURE_OPTIONS["Tech Support"])
-
-            with c3:
-                st.markdown("**Account, Billing & Streaming**")
-                stream_tv = st.selectbox("Streaming TV", FEATURE_OPTIONS["Streaming TV"])
-                stream_mov = st.selectbox("Streaming Movies", FEATURE_OPTIONS["Streaming Movies"])
+            r1c1, r1c2, r1c3, r1c4 = st.columns(4)
+            with r1c1:
                 contract = st.selectbox("Contract", FEATURE_OPTIONS["Contract"])
-                paperless = st.selectbox("Paperless Billing", FEATURE_OPTIONS["Paperless Billing"])
-                payment = st.selectbox("Payment Method", FEATURE_OPTIONS["Payment Method"])
+            with r1c2:
+                tenure = st.number_input("Tenure Months", min_value=0, max_value=72, value=8, step=1)
+            with r1c3:
                 monthly = st.number_input("Monthly Charges ($)", min_value=0.0, max_value=500.0, value=95.0, step=1.0)
-                total = st.number_input("Total Charges ($)", min_value=0.0, max_value=25000.0, value=760.0, step=10.0)
+            with r1c4:
+                dependents = st.selectbox("Dependents", FEATURE_OPTIONS["Dependents"])
+
+            r2c1, r2c2, r2c3, r2c4 = st.columns(4)
+            with r2c1:
+                internet = st.selectbox("Internet Service", FEATURE_OPTIONS["Internet Service"])
+            with r2c2:
+                online_sec = st.selectbox("Online Security", FEATURE_OPTIONS["Online Security"])
+            with r2c3:
+                tech_sup = st.selectbox("Tech Support", FEATURE_OPTIONS["Tech Support"])
+            with r2c4:
+                payment = st.selectbox("Payment Method", FEATURE_OPTIONS["Payment Method"])
+
+            with st.expander("➕ Optional Details (Demographics, Add-ons, CLTV & Total Charges)", expanded=False):
+                o1, o2, o3 = st.columns(3)
+                with o1:
+                    cltv = st.number_input(
+                        "CLTV ($)",
+                        min_value=0.0,
+                        max_value=20000.0,
+                        value=round(default_cltv, 0),
+                        step=50.0,
+                        help="Customer Lifetime Value used for profit weighting & evaluation (never leaked to models).",
+                    )
+                    total = st.number_input(
+                        "Total Charges ($ — 0 = auto)",
+                        min_value=0.0,
+                        max_value=25000.0,
+                        value=0.0,
+                        step=10.0,
+                        help="Leave at 0 to auto-compute Tenure Months × Monthly Charges.",
+                    )
+                    city = st.selectbox("City", cities, index=default_city_idx)
+                    paperless = st.selectbox("Paperless Billing", FEATURE_OPTIONS["Paperless Billing"])
+                with o2:
+                    gender = st.selectbox("Gender", FEATURE_OPTIONS["Gender"])
+                    senior = st.selectbox("Senior Citizen", FEATURE_OPTIONS["Senior Citizen"])
+                    partner = st.selectbox("Partner", FEATURE_OPTIONS["Partner"])
+                    phone = st.selectbox("Phone Service", FEATURE_OPTIONS["Phone Service"])
+                with o3:
+                    mult_lines = st.selectbox("Multiple Lines", FEATURE_OPTIONS["Multiple Lines"])
+                    online_bak = st.selectbox("Online Backup", FEATURE_OPTIONS["Online Backup"])
+                    dev_prot = st.selectbox("Device Protection", FEATURE_OPTIONS["Device Protection"])
+                    stream_tv = st.selectbox("Streaming TV", FEATURE_OPTIONS["Streaming TV"])
+                    stream_mov = st.selectbox("Streaming Movies", FEATURE_OPTIONS["Streaming Movies"])
 
             submitted = st.form_submit_button("🔮 Predict Churn & Profit Impact", type="primary", use_container_width=True)
 
         if submitted:
+            effective_total = float(total) if total > 0 else round(float(tenure) * float(monthly), 2)
+            if internet == "No":
+                online_sec = "No internet service"
+                online_bak = "No internet service"
+                dev_prot = "No internet service"
+                tech_sup = "No internet service"
+                stream_tv = "No internet service"
+                stream_mov = "No internet service"
+
             customer_row = pd.DataFrame(
                 [
                     {
@@ -285,7 +317,7 @@ def main() -> None:
                         "Paperless Billing": paperless,
                         "Payment Method": payment,
                         "Monthly Charges": monthly,
-                        "Total Charges": total,
+                        "Total Charges": effective_total,
                         "CLTV": cltv,
                     }
                 ]
