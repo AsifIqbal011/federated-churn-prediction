@@ -674,13 +674,31 @@ def main() -> None:
             )
             st.dataframe(tabpfn_test_df, hide_index=True, use_container_width=True)
 
-    st.divider()
     st.markdown(
-        "<div style='text-align: center; color: #666; font-size: 0.9rem; padding: 0.5rem 0;'>"
-        "<strong>FedRetain</strong>: A Profit-Aware Federated Decision Framework Balancing Fairness, and Explainability in Customer Retention<br>"
-        "Authors: <strong>Asif Iqbal</strong> &bull; <strong>Juairia Moumie</strong> &bull; <strong>Fowjia Binta Karim</strong><br>"
-        "Department of Computer Science &amp; Engineering, University of Asia Pacific (UAP)"
-        "</div>",
+        """
+        <style>
+        [data-testid="stAppViewContainer"] .block-container {
+            padding-bottom: 4.5rem;
+        }
+        .fedretain-footer {
+            position: fixed;
+            left: 0;
+            bottom: 0;
+            width: 100%;
+            background-color: #000000;
+            color: #ffffff;
+            text-align: center;
+            padding: 0.45rem 1rem;
+            font-size: 0.85rem;
+            line-height: 1.35;
+            z-index: 999;
+        }
+        </style>
+        <div class="fedretain-footer">
+            <strong>Asif Iqbal</strong> &bull; <strong>Juairia Moumie</strong> &bull; <strong>Fowjia Binta Karim</strong><br>
+            Dept. of CSE, University of Asia Pacific (UAP)
+        </div>
+        """,
         unsafe_allow_html=True,
     )
 
