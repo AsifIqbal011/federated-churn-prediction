@@ -35,6 +35,14 @@ from inference import (
 
 BUNDLE_PATH = os.path.join("artifacts", "notebook_inference_bundle.joblib")
 
+BANGLADESH_CITIES: List[str] = [
+    "Dhaka", "Chattogram", "Chittagong", "Sylhet", "Rajshahi", "Khulna",
+    "Barishal", "Rangpur", "Mymensingh", "Cumilla", "Narayanganj", "Gazipur",
+    "Cox's Bazar", "Bogura", "Jessore", "Dinajpur", "Tangail", "Narsingdi",
+    "Savar", "Tongi", "Feni", "Brahmanbaria", "Noakhali", "Kushtia",
+    "Pabna", "Sirajganj", "Faridpur", "Jamalpur", "Satkhira", "Chapainawabganj",
+]
+
 st.set_page_config(
     page_title="FedRetain: Profit-Aware Federated Churn Framework",
     page_icon="📊",
@@ -225,7 +233,9 @@ def main() -> None:
             "Only the **8 highest-impact predictors** are shown below. "
             "`Total Charges` is auto-calculated (`Tenure × Monthly Charges`) and secondary fields use realistic defaults unless customized in **Optional Details**."
         )
-        cities: List[str] = bundle.get("city_options", ["Los Angeles"])
+        dataset_cities: List[str] = bundle.get("city_options", ["Los Angeles"])
+        bd_set = set(BANGLADESH_CITIES)
+        cities: List[str] = sorted(BANGLADESH_CITIES) + [c for c in dataset_cities if c not in bd_set]
         default_city_idx = cities.index("Los Angeles") if "Los Angeles" in cities else 0
         default_cltv = float(bundle.get("cltv_median_train", 4527.0))
 
