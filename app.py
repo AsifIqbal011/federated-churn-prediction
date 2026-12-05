@@ -674,6 +674,16 @@ def main() -> None:
             )
             st.dataframe(tabpfn_test_df, hide_index=True, use_container_width=True)
 
+    st.divider()
+    st.markdown(
+        "<div style='text-align: center; color: #666; font-size: 0.9rem; padding: 0.5rem 0;'>"
+        "<strong>FedRetain</strong>: A Profit-Aware Federated Decision Framework Balancing Fairness, and Explainability in Customer Retention<br>"
+        "Authors: <strong>Asif Iqbal</strong> &bull; <strong>Juairia Moumie</strong> &bull; <strong>Fowjia Binta Karim</strong><br>"
+        "Department of Computer Science &amp; Engineering, University of Asia Pacific (UAP)"
+        "</div>",
+        unsafe_allow_html=True,
+    )
+
 
 if __name__ == "__main__":
     main()
