@@ -676,26 +676,8 @@ def main() -> None:
 
     st.markdown(
         """
-        <style>
-        [data-testid="stAppViewContainer"] .block-container {
-            padding-bottom: 4.5rem;
-        }
-        .fedretain-footer {
-            position: fixed;
-            left: 0;
-            bottom: 0;
-            width: 100%;
-            background-color: #000000;
-            color: #ffffff;
-            text-align: center;
-            padding: 0.45rem 1rem;
-            font-size: 0.85rem;
-            line-height: 1.35;
-            z-index: 999;
-        }
-        </style>
-        <div class="fedretain-footer">
-            <strong>Asif Iqbal</strong> &bull; <strong>Juairia Moumie</strong> &bull; <strong>Fowjia Binta Karim</strong><br>
+        <div style="text-align: center; color: #888888; font-size: 0.8rem; line-height: 1.4; margin-top: 2rem; padding: 0.75rem 0; border-top: 1px solid rgba(128, 128, 128, 0.2);">
+            Asif Iqbal &bull; Juairia Moumie &bull; Fowjia Binta Karim<br>
             Dept. of CSE, University of Asia Pacific (UAP)
         </div>
         """,
